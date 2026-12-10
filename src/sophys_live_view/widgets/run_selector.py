@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import IntEnum, auto
+import functools
 from time import localtime, strftime
 from typing import Any, TypeAlias
 
@@ -9,26 +10,78 @@ from qtpy.QtCore import (
     QModelIndex,
     QPersistentModelIndex,
     QRectF,
+    QRegularExpression,
     QSize,
+    QSortFilterProxyModel,
     Qt,
     Signal,
     Slot,
 )
-from qtpy.QtGui import QFont, QPainter, QTextOption
+from qtpy.QtGui import QFont, QMouseEvent, QPainter, QTextOption
 from qtpy.QtWidgets import (
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QListView,
+    QMenu,
     QProgressBar,
     QPushButton,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolButton,
     QVBoxLayout,
 )
 
 from ..utils.json_data_source import JSONDataSource
 from .interfaces import IRunSelector
+
+STREAM_NAME_ICON_STR = "📖"
+
+
+class ParameterFilterMenu(QMenu):
+    on_selected_items_changed = Signal()
+
+    def __init__(self, title: str):
+        super().__init__(title)
+
+        self._selected_items: set[str] = set()
+
+    @property
+    def selected_items(self) -> set[str]:
+        return self._selected_items
+
+    def add_item(self, item: str) -> None:
+        action = self.addAction(item)
+        action.setCheckable(True)
+        action.toggled.connect(functools.partial(self._on_action_called, item))
+
+        # NOTE: Only check 'primary' by default to preserve behavior from older versions
+        if item == "primary":
+            action.setChecked(True)
+
+    def has_item(self, item: str) -> bool:
+        for action in self.actions():
+            if action.text() == item:
+                return True
+        return False
+
+    @Slot(str, bool)
+    def _on_action_called(self, item: str, is_selected: bool):
+        if is_selected:
+            self._selected_items.add(item)
+        else:
+            self._selected_items.discard(item)
+
+        self.on_selected_items_changed.emit()
+
+    def mouseReleaseEvent(self, event: QMouseEvent):  # noqa: N802  # ty: ignore
+        """Custom event handler for disabling menu closing on action toggle."""
+        action = self.actionAt(event.position().toPoint())
+        if action is not None:
+            action.toggle()
+
+        event.accept()
 
 
 class RunSelector(IRunSelector):
@@ -45,10 +98,27 @@ class RunSelector(IRunSelector):
         layout = QVBoxLayout()
         self.setLayout(layout)
 
+        self._filter_bar = QHBoxLayout()
+        self._stream_type_selector = ParameterFilterMenu("Filter streams")
+        self._stream_type_selector.on_selected_items_changed.connect(
+            self.on_stream_filter_changed
+        )
+        _ = QToolButton()
+        _.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        _.setText(STREAM_NAME_ICON_STR + " Filter streams...")
+        _.setMenu(self._stream_type_selector)
+        self._filter_bar.addWidget(_)
+        layout.addLayout(self._filter_bar)
+
         self._run_list_model = RunListModel()
+        self._run_list_stream_filter_proxy_model = QSortFilterProxyModel()
+        self._run_list_stream_filter_proxy_model.setSourceModel(self._run_list_model)
+        self._run_list_stream_filter_proxy_model.setFilterRole(
+            RunListModelRoles.STREAM_NAME_ROLE
+        )
         self._run_list_view = QListView()
         self._run_list_view.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
-        self._run_list_view.setModel(self._run_list_model)
+        self._run_list_view.setModel(self._run_list_stream_filter_proxy_model)
         self._run_list_view.setItemDelegateForColumn(0, RunItem.create_item_delegate())
         layout.addWidget(self._run_list_view)
 
@@ -82,8 +152,9 @@ class RunSelector(IRunSelector):
     def change_current_streams(self):
         current_streams = []
         for index in self._run_list_view.selectedIndexes():
-            text = self._run_list_model.data(index, Qt.ItemDataRole.DisplayRole)
-            subuid = self._run_list_model.data(index, RunListModelRoles.SUBUID_ROLE)
+            model = self._run_list_view.model()
+            text = model.data(index, Qt.ItemDataRole.DisplayRole)
+            subuid = model.data(index, RunListModelRoles.SUBUID_ROLE)
 
             current_streams.append((subuid, text))
 
@@ -105,10 +176,12 @@ class RunSelector(IRunSelector):
             uid, subuid, stream_name, display_name, metadata
         )
 
+        if not self._stream_type_selector.has_item(stream_name):
+            self._stream_type_selector.add_item(stream_name)
+
         if self._finished_loading and self._go_to_last_automatically:
-            self.select_item.emit(
-                self._run_list_model.index(self._run_list_model.rowCount() - 1, 0)
-            )
+            model = self._run_list_view.model()
+            self.select_item.emit(model.index(model.rowCount() - 1, 0))
 
     def _close_stream(self, uid: str, subuid: str, timestamp: int):
         self._run_list_model.close_stream(uid, subuid, timestamp)
@@ -118,14 +191,22 @@ class RunSelector(IRunSelector):
         self._run_list_view.selectionModel().clearSelection()
         self._run_list_view.setCurrentIndex(index)
 
+    @Slot()
+    def on_stream_filter_changed(self):
+        selected_streams = self._stream_type_selector.selected_items
+        if len(selected_streams) == 0:
+            selected_streams = ["__DONT__", "__EXIST__"]
+
+        regex = QRegularExpression("|".join(selected_streams))
+        self._run_list_stream_filter_proxy_model.setFilterRegularExpression(regex)
+
+        self._run_list_model.number_of_displaying_streams = len(selected_streams)
+
     @Slot(QModelIndex)
     def toggle_bookmark(self, index: QModelIndex):
-        currently_checked = self._run_list_model.data(
-            index, RunListModelRoles.BOOKMARK_ROLE
-        )
-        self._run_list_model.setData(
-            index, not currently_checked, RunListModelRoles.BOOKMARK_ROLE
-        )
+        model = self._run_list_view.model()
+        currently_checked = model.data(index, RunListModelRoles.BOOKMARK_ROLE)
+        model.setData(index, not currently_checked, RunListModelRoles.BOOKMARK_ROLE)
 
     @Slot(str, bool)
     def _set_go_to_last(self, uid: str, state: bool):
@@ -137,10 +218,16 @@ class RunSelector(IRunSelector):
             self._progress_label.setVisible(False)
             self._progress_progress_bar.setVisible(False)
 
+            model = self._run_list_view.model()
+            item_count = model.rowCount()
+            if (
+                not self._finished_loading
+                and self._go_to_last_automatically
+                and item_count > 0
+            ):
+                self.select_item.emit(model.index(item_count - 1, 0))
+
             self._finished_loading = True
-            item_count = self._run_list_model.rowCount()
-            if self._go_to_last_automatically and item_count > 0:
-                self.select_item.emit(self._run_list_model.index(item_count - 1, 0))
         else:
             self._progress_label.setVisible(True)
             self._progress_label.setText(message)
@@ -182,18 +269,31 @@ class RunItem:
 
     class RunItemDelegate(QStyledItemDelegate):
         def sizeHint(self, option: QStyleOptionViewItem, index: ModelIndex) -> QSize:  # noqa: N802
-            return QSize(option.rect.width(), round(3 * option.fontMetrics.height()))
+            display_single_stream = index.data(
+                RunListModelRoles.DISPLAY_SINGLE_STREAM_ROLE
+            )
+
+            number_of_rows = 3
+            if display_single_stream:
+                number_of_rows -= 1
+
+            return QSize(
+                option.rect.width(), round(number_of_rows * option.fontMetrics.height())
+            )
 
         def paint(
             self, painter: QPainter, option: QStyleOptionViewItem, index: ModelIndex
         ):
             self.initStyleOption(option, index)
-            option.state = QStyle.State(option.state & ~QStyle.State_HasFocus)
+            option.state = QStyle.State(  # ty: ignore
+                option.state & ~QStyle.State_HasFocus  # ty: ignore
+            )
 
             # First line: decoration and run title
             first_line_rect = QRectF(option.rect)
             first_line_rect.setHeight(option.fontMetrics.height())
 
+            option.font.setBold(True)
             option.decorationAlignment = (
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
             )
@@ -215,6 +315,7 @@ class RunItem:
 
             second_line_font = QFont(option.font)
             second_line_font.setPixelSize(10)
+            second_line_font.setBold(False)
 
             start_time = strftime(
                 "%d/%m/%Y %H:%M:%S ",
@@ -234,10 +335,13 @@ class RunItem:
             painter.setClipRect(second_line_rect)
             painter.drawText(
                 second_line_rect,
-                8 * " " + f"🗓️ {start_time} - {end_time}",
+                16 * " " + f"🗓️ {start_time} - {end_time}",
                 second_line_text_opts,
             )
             painter.restore()
+
+            if index.data(RunListModelRoles.DISPLAY_SINGLE_STREAM_ROLE):
+                return
 
             # Third line: Stream name
             third_line_rect = QRectF(second_line_rect)
@@ -249,13 +353,15 @@ class RunItem:
 
             third_line_font = QFont(option.font)
             third_line_font.setPixelSize(10)
+            third_line_font.setBold(False)
 
             painter.save()
             painter.setFont(third_line_font)
             painter.setClipRect(third_line_rect)
             painter.drawText(
                 third_line_rect,
-                8 * " " + f"📖 {index.data(role=RunListModelRoles.STREAM_NAME_ROLE)}",
+                16 * " "
+                + f"{STREAM_NAME_ICON_STR} {index.data(role=RunListModelRoles.STREAM_NAME_ROLE)}",
                 third_line_text_opts,
             )
             painter.restore()
@@ -277,12 +383,16 @@ class RunListModelRoles(IntEnum):
     START_TIME_ROLE = auto()
     END_TIME_ROLE = auto()
 
+    DISPLAY_SINGLE_STREAM_ROLE = auto()
+
 
 class RunListModel(QAbstractItemModel):
     def __init__(self):
         super().__init__()
 
         self._runs = list()
+
+        self.number_of_displaying_streams: int = 0
 
         self.star_unfilled_icon = qta.icon("fa6.star", scale_factor=0.8)
         self.star_filled_icon = qta.icon("fa6s.star", color="orange", scale_factor=0.8)
@@ -372,18 +482,20 @@ class RunListModel(QAbstractItemModel):
                 return item.start_time
             case RunListModelRoles.END_TIME_ROLE:
                 return item.end_time
+            case RunListModelRoles.DISPLAY_SINGLE_STREAM_ROLE:
+                return self.number_of_displaying_streams == 1
             case _:
                 return None
 
-    def setData(self, index: ModelIndex, data, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802
+    def setData(self, index: ModelIndex, value, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802
         item = self._runs[index.row()]
         match role:
             case RunListModelRoles.BOOKMARK_ROLE:
-                item.bookmarked = bool(data)
+                item.bookmarked = bool(value)
             case RunListModelRoles.LOADING_ROLE:
-                item.loading = bool(data)
+                item.loading = bool(value)
             case RunListModelRoles.END_TIME_ROLE:
-                item.end_time = int(data)
+                item.end_time = int(value)
             case _:
                 return True
 
