@@ -1,7 +1,10 @@
 import pytest
 from qtpy.QtCore import QItemSelectionModel
 
-from sophys_live_view.widgets.run_selector import RunListModel, RunSelector
+from sophys_live_view.widgets.run_selector import (
+    RunListModelRoles,
+    RunSelector,
+)
 
 
 @pytest.fixture
@@ -11,8 +14,13 @@ def selector(data_source_manager, qtbot):
     return selector
 
 
+@pytest.fixture
+def model(selector):
+    return selector._run_list_view.model()
+
+
 def test_run_selector_basic_load(
-    selector, data_source_manager, dummy_data_source, qtbot
+    selector, model, data_source_manager, dummy_data_source, qtbot
 ):
     assert selector._run_list_model.rowCount() == 0
 
@@ -20,29 +28,29 @@ def test_run_selector_basic_load(
     with qtbot.waitSignals([data_source_manager.new_data_stream] * 2, timeout=1000):
         data_source_manager.start()
 
-    assert selector._run_list_model.rowCount() == 2
-    index = selector._run_list_model.index(0)
-    assert selector._run_list_model.data(index) == "abc"
-    index = selector._run_list_model.index(1)
-    assert selector._run_list_model.data(index) == "ghi"
+    assert model.rowCount() == 2
+    index = model.index(0, 0)
+    assert model.data(index) == "abc"
+    index = model.index(1, 0)
+    assert model.data(index) == "ghi"
 
 
 def test_run_selector_select_one(
-    selector, data_source_manager, dummy_data_source, qtbot
+    selector, model, data_source_manager, dummy_data_source, qtbot
 ):
     data_source_manager.add_data_source(dummy_data_source)
     with qtbot.waitSignals([data_source_manager.new_data_stream] * 2, timeout=1000):
         data_source_manager.start()
 
     with qtbot.waitSignal(selector.selected_streams_changed, timeout=1000) as blocker:
-        index = selector._run_list_model.index(1)
+        index = model.index(1, 0)
         selector._run_list_view.setCurrentIndex(index)
     assert len(blocker.args[0]) == 1, blocker.args[0]
     assert blocker.args[0][0][1] == "ghi", blocker.args[0]
 
 
 def test_run_selector_select_multiple(
-    selector, data_source_manager, dummy_data_source, qtbot
+    selector, model, data_source_manager, dummy_data_source, qtbot
 ):
     data_source_manager.add_data_source(dummy_data_source)
     with qtbot.waitSignals([data_source_manager.new_data_stream] * 2, timeout=1000):
@@ -51,7 +59,7 @@ def test_run_selector_select_multiple(
     selection_model = selector._run_list_view.selectionModel()
 
     def select(row: int, flag: QItemSelectionModel.SelectionFlag):
-        selection_model.select(selector._run_list_model.index(row), flag)
+        selection_model.select(model.index(row, 0), flag)
 
     with qtbot.waitSignal(selector.selected_streams_changed, timeout=1000):
         select(0, QItemSelectionModel.SelectionFlag.SelectCurrent)
@@ -64,15 +72,17 @@ def test_run_selector_select_multiple(
     assert args[0][1][1] == "ghi", args[0]
 
 
-def test_run_selector_bookmark(selector, data_source_manager, dummy_data_source, qtbot):
+def test_run_selector_bookmark(
+    selector, model, data_source_manager, dummy_data_source, qtbot
+):
     data_source_manager.add_data_source(dummy_data_source)
     with qtbot.waitSignals([data_source_manager.new_data_stream] * 2, timeout=1000):
         data_source_manager.start()
 
-    index = selector._run_list_model.index(1)
+    index = model.index(1, 0)
 
-    assert not selector._run_list_model.data(index, RunListModel.BOOKMARK_ROLE)
+    assert not model.data(index, RunListModelRoles.BOOKMARK_ROLE)
     selector.toggle_bookmark(index)
-    assert selector._run_list_model.data(index, RunListModel.BOOKMARK_ROLE)
+    assert model.data(index, RunListModelRoles.BOOKMARK_ROLE)
     selector.toggle_bookmark(index)
-    assert not selector._run_list_model.data(index, RunListModel.BOOKMARK_ROLE)
+    assert not model.data(index, RunListModelRoles.BOOKMARK_ROLE)

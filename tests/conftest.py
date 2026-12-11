@@ -22,6 +22,7 @@ class DummyDataSourceData:
             (
                 (
                     "abc",
+                    "abc",
                     {"timestamp", "det"},
                     {},
                     set(("det",)),
@@ -29,6 +30,7 @@ class DummyDataSourceData:
                     {"stream_name": "abc"},
                 ),
                 (
+                    "ghi",
                     "ghi",
                     {"timestamp", "det", "det2"},
                     {},
@@ -75,7 +77,7 @@ class DummyDataSourceData:
             )
         )
 
-        self.data_stream_closed = deque(((), ()))
+        self.data_stream_closed = deque(((1.0,), (2.0,)))
 
         self._order = (0, 1, 1, 2, 0, 1, 1, 2)
         self._data = (
