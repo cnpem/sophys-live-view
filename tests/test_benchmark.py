@@ -27,6 +27,7 @@ class BigStreamsDataSource(BatchReceivedDataSource):
             signals = {f"signal_{n}" for n in range(self._signals_per_event)}
             self.notify_new_data_stream(
                 uid,
+                "primary",
                 "Stream",
                 signals,
                 {},
@@ -39,7 +40,7 @@ class BigStreamsDataSource(BatchReceivedDataSource):
                 data = {f"signal_{n}": [i] for n in range(self._signals_per_event)}
                 self.notify_new_data_received(uid, 1, data, empty_dict)
 
-            self.notify_data_stream_closed(uid)
+            self.notify_data_stream_closed(uid, 1.0)
 
         for _ in range(self._number_of_streams):
             _send_stream()

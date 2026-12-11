@@ -16,12 +16,12 @@ class DataSource(QObject):
     """
 
     new_data_stream = Signal(
-        str, str, set, dict, set, list, dict
-    )  # uid, display_name, fields, fields name map, detectors, motors, metadata
+        str, str, str, set, dict, set, list, dict
+    )  # uid, stream name, display_name, fields, fields name map, detectors, motors, metadata
     new_data_received = Signal(
         str, int, dict, dict
     )  # uid, number of events, {signal : data}, {signal : metadata}
-    data_stream_closed = Signal(str)  # uid
+    data_stream_closed = Signal(str, float)  # uid, timestamp
     go_to_last_automatically = Signal(bool)  # Whether to auto-update the display or not
     loading_status = Signal(str, float)  # status message, completion percentage
 
@@ -31,6 +31,7 @@ class DataSource(QObject):
     def notify_new_data_stream(
         self,
         uid: str,
+        stream_name: str,
         display_name: str,
         fields: set[str],
         fields_name_map: dict[str, str],
@@ -39,7 +40,14 @@ class DataSource(QObject):
         metadata: dict,
     ) -> None:
         self.new_data_stream.emit(
-            uid, display_name, fields, fields_name_map, detectors, motors, metadata
+            uid,
+            stream_name,
+            display_name,
+            fields,
+            fields_name_map,
+            detectors,
+            motors,
+            metadata,
         )
 
     def notify_new_data_received(
@@ -51,8 +59,8 @@ class DataSource(QObject):
     ) -> None:
         self.new_data_received.emit(uid, number_of_events, data, metadata)
 
-    def notify_data_stream_closed(self, uid: str) -> None:
-        self.data_stream_closed.emit(uid)
+    def notify_data_stream_closed(self, uid: str, timestamp: float) -> None:
+        self.data_stream_closed.emit(uid, timestamp)
 
     def notify_go_to_last_automatically(self, auto_update: bool) -> None:
         self.go_to_last_automatically.emit(auto_update)
